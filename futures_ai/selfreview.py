@@ -113,6 +113,15 @@ def backtest_trades(cfg, ai, sessions) -> list[dict]:
   from .swing import simulate_swing
   params = json.loads((ROOT / "data" / "strategy_params.json").read_text(encoding="utf-8")) \
       if (ROOT / "data" / "strategy_params.json").exists() else {}
+  if (cfg.get("live_version") or {}).get(ai) == "legacy":  # 12/03: live runs the 10/16 version
+    from .replay import OMEGA_LEGACY, legacy_live
+    if ai == "omega-swing":
+      return [dict(e=e, x=x, side=s, ep=ep, xp=xp, net=n, kind=why) for e, x, s, ep, xp, n, why in
+              simulate_swing(cfg, OMEGA_LEGACY, sessions, record=True)["log"]]
+    c, sim_ai, p = legacy_live(cfg, ai)
+    r = wfo.simulate(c, sim_ai, p, sessions, record=True)
+    return [dict(e=e, x=x, side=s, ep=px[0], xp=px[1], net=n, kind=k)
+            for (e, x, s, n, k), px in zip(r["log"], r.get("log_px") or [(None, None)] * len(r["log"])) if e]
   if ai == "omega-swing":
     om = {**slowtrain.OMEGA_BASE, **slowtrain.LIVE_DEFAULTS["omega-swing"], **params.get("omega-swing", {})}
     return [dict(e=e, x=x, side=s, ep=ep, xp=xp, net=n, kind=why) for e, x, s, ep, xp, n, why in
@@ -201,18 +210,27 @@ def build(cfg: dict, ledger, sessions: list, lesson_lines: list[str] | None = No
                    f"例：{worst['e']:%m/%d %H:%M} 進場 {'多' if worst['side'] == 'B' else '空'} {worst['net']:+,.0f}")
     out.append(f"  照規則的正常停損：{normal} 筆" if losses else "  本週沒有虧損單")
     trade = ""
+    leg = (cfg.get("live_version") or {}).get(ai) == "legacy"
     if ai in ("alpha-orb", "sigma-vwap", "nova-nightorb"):
       from .shadows import SWITCH_TS
-      cmp0 = max(week0.isoformat(), SWITCH_TS)  # Old shadows exist only since the 11/18 switch.
+      from .strategies import LEGACY_ON
+      # Old shadows exist only since the 11/18 switch; with the 10/16 version live (12/03) the twin is cur-.
+      cmp0 = max(week0.isoformat(), LEGACY_ON if leg else SWITCH_TS)
       old = shadow.rows("SELECT entry_ts, points, pnl_twd FROM trades WHERE ai=? AND entry_ts>=? AND exit_ts>=? "
-                        "AND exit_ts<=?", (f"old-{ai}", cmp0, week0.isoformat(), now.isoformat()))
+                        "AND exit_ts<=?", (f"cur-{ai}" if leg else f"old-{ai}", cmp0, week0.isoformat(),
+                                          now.isoformat()))
       newk = {t["e"].isoformat()[:16]: t["net"] for t in week if t["e"].isoformat() >= cmp0}
       oldk = {r["entry_ts"][:16]: (r["points"], r["pnl_twd"]) for r in old}
       new_tot, old_tot = sum(newk.values()), sum(v[1] for v in oldk.values())
       only = [v for k, v in oldk.items() if k not in newk and abs(v[0]) > BE_PTS]  # breakeven exits excluded
       av, ms = sum(v[1] for v in only if v[1] < 0), sum(v[1] for v in only if v[1] > 0)
       same = sum(newk[k] - oldk[k][1] for k in newk if k in oldk and newk[k] != oldk[k][1])
-      if old or newk:
+      if leg and (old or newk):
+        cur_tot = sum(v[1] for v in oldk.values())
+        out.append(f"  版本對照（10/16 版實盤 vs 現行版影子，12/03 起）：10/16 版 {new_tot:+,.0f} vs 現行版 {cur_tot:+,.0f}"
+                   f"（{new_tot - cur_tot:+,.0f}）")
+        trade = f"｜10/16 版比現行版 {new_tot - cur_tot:+,.0f}"
+      elif old or newk:
         why = "夜盤過濾" if ai != "alpha-orb" else "只有舊版做的單"
         parts = [f"{why}：避開 {av:+,.0f}／錯過 {ms:+,.0f}"] if only else []
         be = sum(v[1] for k, v in oldk.items() if k not in newk and abs(v[0]) <= BE_PTS)

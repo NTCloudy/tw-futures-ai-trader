@@ -13,7 +13,7 @@ from .engine import Engine
 from .ledger import Ledger
 from .publisher import GitPublisher
 from .state import build_state
-from .strategies import build_strategies
+from .strategies import live_strategies
 from .trader import AiTrader
 
 
@@ -22,7 +22,7 @@ def build_traders(cfg: dict, ledger: Ledger) -> list[AiTrader]:
   from .shadows import shadow_ledger
   sl = None
   out = []
-  strategies = build_strategies()
+  strategies = live_strategies(cfg)
   if cfg.get("run_only"):  # e.g. the Mac broker-simulation run: only the AI(s) routed to Sinopac.
     from .strategies import build_nova_us
     strategies = [x for x in strategies + [build_nova_us()] if x.id in cfg["run_only"]]

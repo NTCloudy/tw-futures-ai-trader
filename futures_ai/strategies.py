@@ -547,6 +547,130 @@ def build_strategies(params: dict | None = None) -> list:
   return [alpha, sigma, nova, omega]
 
 
+# ---- User 2026-12-03: does the 10/16 algorithm (live 10/16 ~ 11/07: 95 trades, 35% wins, +63.5k) do better? ----
+# It runs as v1016-* shadows next to the current live version. config live_version {ai: "legacy" | "current"}
+# could switch an AI later (the other version then runs as a shadow).
+# "legacy" = the rules live from 10/16 until the 11/08 upgrade, frozen (weekly parameter switches and lessons do
+# not touch it), equal to replay.sim_specs(legacy=True) / replay.OMEGA_LEGACY. Not restored on purpose: Omega's
+# news-based stop tightening (removed 11/07, it cost -10.6k on 11/02) and the roll re-entry bug (fixed 11/28).
+# Safety rules (daily loss limit, kill switch, watchdog) stay on: they are risk controls, not the algorithm.
+# Engine restart that started the 10/16 shadows (v1016-*) (updated to the actual time). If an AI is ever switched
+# to live_version "legacy", this is also the start of its legacy period in the replay / reports.
+LEGACY_ON = "2026-12-03T13:47:21+08:00"
+LEGACY_PARAMS = {"alpha-orb": {"range_bars": 3, "sl_frac": 0.75, "tp_mult": 3.0},
+                 "sigma-vwap": {"pull_atr": 0.5, "sl_atr": 2.0, "tp_mult": 4.0, "trail_atr": None},
+                 "nova-nightorb": {"range_min": 30, "window": 600, "sl_frac": 1.0, "tp_mult": 3.0}}
+
+
+def legacy_strategy(ai_id: str):
+  """The 10/16 version of one AI (no lessons, no night filter, no later upgrades, no protected-exit rule)."""
+  if ai_id == "alpha-orb":
+    s = OrbBreakout(**LEGACY_PARAMS[ai_id], min_width=0, max_width=450, be_r=None, sl_cap=120)
+    s.limit_atr, s.limit_min, s.hours = 0.0, 5, ("us_open",)
+  elif ai_id == "sigma-vwap":
+    s = TrendPullback(**LEGACY_PARAMS[ai_id], max_wick=None, bonus_hours=None, day_min_atr=None, min_er=None,
+                      be_r=None, max_vwap_pts=None)
+    s.limit_atr, s.limit_min, s.hours = 0.2, 10, ("us_open", "night_open")
+  elif ai_id == "nova-nightorb":
+    s = NightOpenBreakout(**LEGACY_PARAMS[ai_id], min_width=0, reach_r=None, min_body_atr=0, dst_skip=None,
+                          be_r=None)
+    s.limit_atr, s.limit_min = 0.0, 5
+  elif ai_id == "omega-swing":
+    s = SwingTrend(min_er=None, be_r=None, max_ext_atr=None, max_sl_pts=None)
+  else:
+    raise KeyError(ai_id)
+  s.night_eff = None
+  s.rules = {}
+  s.protected_not_stop = False
+  s.version = "legacy"
+  s.name = f"{s.name}（10/16 版）"
+  return s
+
+
+def live_strategies(cfg: dict, params: dict | None = None) -> list:
+  """Strategies traded by the engine: per config live_version, the 10/16 version or the current one."""
+  lv = cfg.get("live_version") or {}
+  return [legacy_strategy(s.id) if lv.get(s.id) == "legacy" else s for s in build_strategies(params)]
+
+
+class MultiDayReversal:
+  """MDR (observation shadow only, 2026-12-03): when the last 5 day sessions show no multi-day trend (efficiency
+  < 0.30) and the previous session moved >= 0.5 x avgR one way, fade it at the close of the first 5-minute bar of
+  the next session; stop = target = 0.5 x avgR; flat at session end. avgR = mean range of the previous 20 sessions of
+  the same type. Inputs come only from completed sessions (60-minute bars from the engine's bar store).
+  Backtest with the live entry time: H1 +8.3k / H2 +30.4k, neighbour F=0.8 fails H1, 0/4 since 11/08 -> observation
+  only (shadows.MDR_NOTE). On a roll day the day closes join two contracts (the simulator uses the same continuous
+  data, so live and sim agree). In high volatility avgR ~ 1,600 -> stop ~ 800 pts (~8,000 per trade)."""
+
+  id = "mdr-reversal"
+  name = "MDR 多日反轉（只供觀察）"
+  color = "#94a3b8"
+  modes = {"native": "多日反轉", "flip": "多日反轉"}
+  allow_flip = False
+  skip_trend_filter = True  # A reversal entry is against the short-term move by design.
+  fixed_bracket = True
+  learn_scale = False
+  night_eff = None
+  style = "前 5 個日盤沒有趨勢（效率 < 0.30）且前一盤單邊移動 ≥ 0.5 倍平均振幅時，下一盤第一根 5 分K 收盤反向進場；停損停利 0.5 倍平均振幅，盤末出場"
+
+  def __init__(self, f: float = 0.5, min_move: float = 0.5, max_eff: float = 0.30):
+    self.f, self.min_move, self.max_eff = f, min_move, max_eff
+    self.h60: list[Bar] = []
+    self.max_entries = 1
+    self.rules = {}
+    self.protected_not_stop = False
+
+  def sessions_before(self, start) -> list[tuple[str, object, float, float, float, float]]:
+    """[(name, start, open, high, low, close)] of completed sessions that started before `start` (chronological)."""
+    from datetime import timedelta as _td
+    from .calendar import session_of
+    out: dict = {}
+    for b in self.h60:
+      name, s0, _ = session_of(b.end - _td(seconds=1))
+      if name is None or s0 >= start:
+        continue
+      if s0 not in out:
+        out[s0] = [name, s0, b.o, b.h, b.l, b.c]
+      else:
+        r = out[s0]
+        r[3], r[4], r[5] = max(r[3], b.h), min(r[4], b.l), b.c
+    return [tuple(out[k]) for k in sorted(out)]
+
+  def plan(self, start, name: str):
+    """(side, distance, why) for the session starting at `start`, or None."""
+    past = self.sessions_before(start)
+    same = [p for p in past if p[0] == name][-20:]
+    days = [p for p in past if p[0] == "day"][-6:]
+    if len(same) < 10 or len(days) < 6 or not past:
+      return None
+    avg_r = sum(p[3] - p[4] for p in same) / len(same)
+    c = [p[5] for p in days]
+    path = sum(abs(c[i] - c[i - 1]) for i in range(1, 6))
+    eff = abs(c[-1] - c[0]) / path if path else 0.0
+    prev = past[-1]
+    net = prev[5] - prev[2]
+    if eff >= self.max_eff or abs(net) < self.min_move * avg_r:
+      return None
+    side = "S" if net > 0 else "B"
+    return side, round(self.f * avg_r), (f"前 5 日盤效率 {eff:.2f} < {self.max_eff:.2f}，前一盤{'漲' if net > 0 else '跌'} {abs(net):.0f} 點"
+                                          f"（≥ {self.min_move:g}×平均振幅 {avg_r:.0f}），反向{'放空' if side == 'S' else '做多'}")
+
+  def decide(self, bars: list[Bar], entries_this_session: int, bars_since_exit: int | None,
+             bars1: list[Bar] | None = None) -> Entry | None:
+    from datetime import timedelta as _td
+    from .calendar import session_of
+    if len(bars) != 1 or entries_this_session:
+      return None  # Only at the close of the first 5-minute bar of the session.
+    name, start, _ = session_of(bars[0].end - _td(seconds=1))
+    if name is None:
+      return None
+    pl = self.plan(start, name)
+    if pl is None:
+      return None
+    side, dist, why = pl
+    return Entry(side, dist, dist, f"{why}｜停損停利 {dist} 點")
+
+
 def build_nova_us(params: dict | None = None) -> "NightOpenBreakout":
   """Nova US: inherits live Nova's rules/params/lessons, entries only in the first hour after US cash open,
   with breakeven stop at 1.75R (+6 pts)."""

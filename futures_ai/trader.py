@@ -394,7 +394,7 @@ class AiTrader:
       from .regime import blocked
       s_name, s_start, _ = session_of(bars[-1].end - timedelta(seconds=1))
       if s_name == "night" and s_start is not None and NIGHT_STATE.get("start") == s_start.isoformat():
-        off, m = blocked(NIGHT_STATE.get("effs"), night_rule)
+        off, m = blocked(NIGHT_STATE.get("effs"), night_rule, getattr(self.s, "night_mode", None))
         if off:
           return (f"🌙 夜盤盤勢過濾：前 {night_rule[0]} 個夜盤平均淨移動/振幅 {m:.2f} < {night_rule[1]:.2f}"
                   f"（最近在來回洗），今晚不進場")

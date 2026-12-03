@@ -358,10 +358,14 @@ def run_weekly(cfg: dict, train_days: int = 40, test_days: int = 20, restart: bo
   cmp_lines, red_lines, trial_lines = [], [], []
   # The protected-exit shadow comparison ended 2026-11-28 (protected_not_stop is live).
   try:
-    from .shadows import be05_lines, omega_cap_lines, red_light_lines, version_compare_lines
-    cmp_lines = version_compare_lines(ledger)
+    from .shadows import be05_lines, legacy_ais, legacy_compare_lines, omega_cap_lines, red_light_lines, \
+        version_compare_lines
+    leg = legacy_ais(cfg)
+    from .shadows import mdr_lines, obs_lines
+    cmp_lines = (legacy_compare_lines(cfg, ledger) + obs_lines(ledger) + mdr_lines(ledger)
+                 + version_compare_lines(ledger, skip=leg))
     be = be05_lines(ledger) + omega_cap_lines(ledger, max_loss=cfg.get("omega_max_loss_twd"))
-    red_lines = red_light_lines(ledger, expect_hist=ledger.get_state("expect_hist", []))
+    red_lines = red_light_lines(ledger, expect_hist=ledger.get_state("expect_hist", []), legacy=leg)
     trial_lines += be
     lines += cmp_lines + be + red_lines
   except Exception as exc:

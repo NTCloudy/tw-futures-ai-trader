@@ -39,17 +39,21 @@ def prior_night_effs(bars, before: datetime, keep: int = KEEP) -> list[float]:
   return [session_efficiency(nights[k]) for k in sorted(nights)][-keep:]
 
 
-def mean_prior(effs: list[float] | None, k: int) -> float | None:
-  """Mean of the last k values; None when there is no history (the filter then does not block)."""
+def mean_prior(effs: list[float] | None, k: int, mode: str | None = None) -> float | None:
+  """Mean of the last k values; None when there is no history (the filter then does not block).
+  mode "median": median instead of mean (observation shadow 2026-12-03; not validated, see shadows.OBS_NOTE)."""
   if not effs:
     return None
   last = effs[-k:]
+  if mode == "median":
+    import statistics
+    return statistics.median(last)
   return sum(last) / len(last)
 
 
-def blocked(effs: list[float] | None, rule) -> tuple[bool, float | None]:
+def blocked(effs: list[float] | None, rule, mode: str | None = None) -> tuple[bool, float | None]:
   """rule = (k, min). Returns (blocked, mean)."""
   if not rule:
     return False, None
-  m = mean_prior(effs, rule[0])
+  m = mean_prior(effs, rule[0], mode)
   return (m is not None and m < rule[1]), m

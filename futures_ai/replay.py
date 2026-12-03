@@ -107,6 +107,17 @@ _PRE_SIGMA = dict(night_eff=None, pull_atr=0.5, sl_atr=2.0, tp_mult=4.0, trail_a
 _PRE_NOVA = dict(night_eff=None, range_min=30, window=600, sl_frac=1.0, tp_mult=3.0)
 # protected_not_stop went live (engine restart; updated to the actual time). It is also a RULE_VERSIONS cut, so the
 # periods starting at/after it replay with protected exits and earlier ones without (no back-fill).
+from .strategies import LEGACY_ON  # noqa: E402
+
+
+def legacy_live(cfg: dict, ai: str) -> tuple[dict, str, dict]:
+  """(cfg, sim_ai, params) that simulate the 10/16 version exactly as the live engine runs it since LEGACY_ON:
+  the engine's session entry cap and daily loss limit stay on, strategy entry caps as in legacy_strategy,
+  no protected-exit rule. (c_pre, without those limits, is only for the history before 11/08.)"""
+  from .strategies import legacy_strategy
+  sim_ai, p = sim_specs(legacy=True)[ai]
+  me = getattr(legacy_strategy(ai), "max_entries", None)
+  return dict(cfg, protected_not_stop=False), sim_ai, ({**p, "max_entries": me} if me else dict(p))
 PROTECTED_ON = "2026-11-28T14:49:29+08:00"
 
 RULE_VERSIONS = [
@@ -127,6 +138,8 @@ RULE_VERSIONS = [
      {"alpha-orb": _PRE_ALPHA, "sigma-vwap": _PRE_SIGMA, "nova-nightorb": _PRE_NOVA, "nova-us": _PRE_NOVA}),
     ("2026-11-18T13:46:55+08:00", "A2/A+B/A 夜盤盤勢過濾＋Alpha 停損上限 160", {}),
     (PROTECTED_ON, "受保護出場不算停損上線", {}),
+    # If an AI is ever switched to the 10/16 version live, add (LEGACY_ON, label, {ai: "legacy"}) here: replay then
+    # simulates it with legacy_live() and keeps weekly parameters out of it (nova-us stays current).
 ]
 
 
@@ -169,10 +182,11 @@ def rule_periods(since: datetime, path=None) -> list[tuple[datetime, datetime | 
         if datetime.fromisoformat(ts) <= sa:
           live[ai] = prm
       if o is not None and live:
-        o = {key: dict(val) for key, val in o.items()}
+        o = {key: (dict(val) if isinstance(val, dict) else val) for key, val in o.items()}
         for ai, prm in live.items():
           for tgt in ((ai, "nova-us") if ai == "nova-nightorb" else (ai,)):
-            o[tgt] = {**o.get(tgt, {}), **prm}
+            if o.get(tgt) != "legacy":  # The 10/16 version is frozen: weekly parameters do not apply.
+              o[tgt] = {**o.get(tgt, {}), **prm}
       out.append((sa, sb, lab if k == 0 else f"{lab}＋參數 {sa:%m/%d}", o))
   return out
 
@@ -317,6 +331,9 @@ def run_replay(cfg: dict, since: str = EVAL_START) -> dict:
           continue
         if ov is None:
           logs += wfo.simulate(c_pre, sim_ai, p_pre, sess, record=True).get("log", [])
+        elif ov.get(ai) == "legacy":  # nova-us is never "legacy": its shadow is built from the current Nova.
+          c_l, _sa, p_l = legacy_live(c_post, ai)
+          logs += wfo.simulate(c_l, sim_ai, p_l, sess, record=True).get("log", [])
         else:
           prot = bool(c_post.get("protected_not_stop")) and a.isoformat() >= PROTECTED_ON
           c_per = dict(c_post, protected_not_stop=prot)
@@ -344,7 +361,8 @@ def run_replay(cfg: dict, since: str = EVAL_START) -> dict:
     # Omega (swing, multi-day): needs the EMA60 history, so replay the year of K-bars plus the live bars.
     try:
       # 當時規則: legacy rules until the first version, then each version's rules (positions carry over).
-      sched = [(a, OMEGA_LEGACY if ov is None else {**OMEGA_NOW, **ov.get("omega-swing", {})})
+      sched = [(a, OMEGA_LEGACY if ov is None or ov.get("omega-swing") == "legacy"
+                else {**OMEGA_NOW, **ov.get("omega-swing", {})})
                for a, _b, _lab, ov in periods]
       rs = simulate_swing(c_post, OMEGA_LEGACY, allsess, record=True, schedule=sched)
       sim = [{"entry": e, "side": side, "pnl": net, "kind": why} for e, _x, side, _ep, _xp, net, why in rs["log"]

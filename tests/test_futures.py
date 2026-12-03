@@ -830,7 +830,7 @@ class ReplayMatchTest(unittest.TestCase):
       self.assertIsNone(ov["sigma-vwap"]["night_eff"])
       self.assertEqual(ov["sigma-vwap"]["sl_atr"], 2.0)
       self.assertIsNone(ov["nova-nightorb"]["night_eff"])
-    self.assertEqual(RULE_VERSIONS[-1][2], {})
+    self.assertEqual(RULE_VERSIONS[-1][2], {})  # 12/03: live stays current (10/16 version only as shadows)
     self.assertEqual(RULE_VERSIONS[-2][2], {})
     now = sim_specs()
     self.assertEqual(now["alpha-orb"][1]["sl_cap"], 160)
@@ -1456,11 +1456,26 @@ class PlanABSwitchTest(unittest.TestCase):
     led = Ledger(":memory:")
     sh = {t.ai: t for t in build_shadows(c, led)}
     for ai in ("alpha-orb", "sigma-vwap", "nova-nightorb"):
-      self.assertIn(f"old-{ai}", sh)
       self.assertNotIn(f"prot-{ai}", sh)  # Protected-exit comparison ended 2026-11-28 (live since then).
+      self.assertIn(f"old-{ai}", sh)
       self.assertEqual(sh[f"old-{ai}"].protected_mode, bool(c.get("protected_not_stop")))  # follows the config
+      # 12/03 (user clarified): live stays current; the 10/16 version runs as v1016- shadows.
+      self.assertIn(f"v1016-{ai}", sh)
+      self.assertEqual(getattr(sh[f"v1016-{ai}"].s, "version", None), "legacy")
+      self.assertFalse(sh[f"v1016-{ai}"].protected_mode)
+      self.assertNotIn(f"cur-{ai}", sh)
     self.assertTrue(DEFAULTS["protected_not_stop"])
     self.assertEqual(sh["old-alpha-orb"].s.sl_cap, 120)
+    self.assertEqual(sh["v1016-alpha-orb"].s.sl_cap, 120)
+    self.assertIn("legacy-omega-swing", sh)
+    # If an AI is switched to the 10/16 version live, its current version becomes the cur- shadow instead.
+    c2 = dict(c, live_version={"sigma-vwap": "legacy", "omega-swing": "legacy"})
+    sh2 = {t.ai: t for t in build_shadows(c2, Ledger(":memory:"))}
+    self.assertIn("cur-sigma-vwap", sh2)
+    self.assertNotIn("v1016-sigma-vwap", sh2)
+    self.assertNotIn("old-sigma-vwap", sh2)
+    self.assertIn("cur-omega-swing", sh2)
+    self.assertNotIn("legacy-omega-swing", sh2)  # would duplicate live Omega
 
   def test_alpha_stop_cap_160(self):
     from futures_ai.strategies import OrbBreakout
@@ -2034,7 +2049,7 @@ class SelfReviewTest(unittest.TestCase):
     bt = [dict(e=at(2026, 6, 1, 16, 0), x=at(2026, 6, 1, 17, 0), side="B", ep=100, xp=-51, net=-1550, kind="SL")] * 6 + \
          [dict(e=at(2026, 6, 2, 16, 0), x=at(2026, 6, 2, 17, 0), side="B", ep=100, xp=549, net=4450, kind="TP")] * 4
     with mock.patch.object(selfreview, "backtest_trades", return_value=[dict(t) for t in bt]):
-      lines, brief = selfreview.build(cfg(), live, [], [], at(2026, 11, 27, 10, 0), sh)
+      lines, brief = selfreview.build(dict(cfg(), live_version={}), live, [], [], at(2026, 11, 27, 10, 0), sh)
     txt = "\n".join(lines)
     self.assertIn("【Nova】本週 3 筆 -4,650", txt)
     self.assertIn("樣本不足", txt)
@@ -2059,9 +2074,125 @@ class SelfReviewTest(unittest.TestCase):
     add(sh, "old-alpha-orb", "2026-11-25T23:00:00+08:00", "2026-11-26T04:59:00+08:00", 156, 1520, "SESSION_END")
     add(sh, "old-sigma-vwap", "2026-11-23T15:30:00+08:00", "2026-11-23T20:18:00+08:00", 5, 12, "SL")  # breakeven
     with mock.patch.object(selfreview, "backtest_trades", return_value=[]):
-      lines, brief = selfreview.build(cfg(), live, [], [], at(2026, 11, 27, 10, 0), sh)
+      lines, brief = selfreview.build(dict(cfg(), live_version={}), live, [], [], at(2026, 11, 27, 10, 0), sh)
     txt = "\n".join(lines)
     self.assertIn("新版 +1,520 vs 舊版 +270（+1,250）", txt)
     self.assertIn("同一筆結果不同（停損上限 160）+2,770", txt)
     self.assertIn("只有舊版做的單：避開 +0／錯過 +1,520", txt)
     self.assertNotIn("錯過 +12", txt)  # Breakeven exits are not "missed".
+
+
+class LegacyVersionTest(unittest.TestCase):
+  """User 2026-12-03: trade the 10/16 algorithm again; the current version runs as cur- shadows."""
+
+  def test_legacy_strategies_match_1016_rules(self):
+    from futures_ai.strategies import legacy_strategy, live_strategies
+    a, s, n, o = (legacy_strategy(x) for x in ("alpha-orb", "sigma-vwap", "nova-nightorb", "omega-swing"))
+    self.assertEqual((a.sl_cap, a.be_r, a.min_width, a.max_width, a.hours, a.rules), (120, None, 0, 450, ("us_open",), {}))
+    self.assertEqual((s.hours, s.limit_atr, s.limit_min, s.min_er, s.max_vwap_pts, s.be_r, s.max_wick, s.bonus_hours,
+                      s.day_min_atr, s.night_eff, s.sl_atr, s.rules), (("us_open", "night_open"), 0.2, 10, None, None,
+                                                                      None, None, None, None, None, 2.0, {}))
+    self.assertEqual((n.limit_atr, n.be_r, n.reach_r, n.dst_skip, n.min_width, n.night_eff, n.rules),
+                     (0.0, None, None, None, 0, None, {}))  # no Nova B+C base rules (max_vwap 300 / max_sl 4)
+    self.assertEqual((o.min_er, o.be_r, o.max_ext_atr, o.max_sl_pts), (None, None, None, None))
+    for x in (a, s, n, o):
+      self.assertFalse(x.protected_not_stop)
+    c = cfg()
+    tr = AiTrader(c, s, LocalPaperBroker(c), Ledger(":memory:"))
+    self.assertFalse(tr.protected_mode)
+    live = {x.id: x for x in live_strategies(dict(c, live_version={"sigma-vwap": "legacy"}))}
+    self.assertEqual(getattr(live["sigma-vwap"], "version", None), "legacy")
+    self.assertEqual(live["alpha-orb"].sl_cap, 160)  # others stay current
+    self.assertTrue(all(v == "current" for v in DEFAULTS["live_version"].values()))  # user 12/03: shadows only
+
+  def test_compare_and_red_light(self):
+    from futures_ai.shadows import legacy_compare_lines, red_light_lines
+    live, sh = Ledger(":memory:"), Ledger(":memory:")
+    def add(led, ai, ts, pnl):
+      led.conn.execute("INSERT INTO trades (ai, trading_day, contract, side, qty, entry_ts, entry_price, exit_ts, "
+                       "exit_price, points, gross_twd, cost_twd, pnl_twd, exit_kind) VALUES "
+                       "(?, '2026-12-08', 'TMF', 'B', 1, ?, 100, ?, 90, -10, -100, 20, ?, 'SL')", (ai, ts, ts, pnl))
+    add(live, "sigma-vwap", "2026-12-08T10:00:00+08:00", 2000)
+    add(sh, "cur-sigma-vwap", "2026-12-08T10:00:00+08:00", -1500)
+    add(sh, "v1016-nova-nightorb", "2026-12-08T16:00:00+08:00", 1200)
+    add(live, "sigma-vwap", "2026-11-20T10:00:00+08:00", -30000)  # before the comparison: not counted
+    txt = "\n".join(legacy_compare_lines(cfg(), live, sh, at(2026, 12, 10, 9, 0)))  # default: all current live
+    self.assertIn("Nova｜+0（0 筆，勝 0）｜+1,200（1 筆，勝 1）", txt)
+    self.assertIn("Sigma｜+2,000（1 筆，勝 1）｜+0（0 筆，勝 0）", txt)
+    c = dict(cfg(), live_version={"sigma-vwap": "legacy"})
+    txt = "\n".join(legacy_compare_lines(c, live, sh, at(2026, 12, 10, 9, 0)))
+    self.assertIn("Sigma（10/16 版在實盤）｜-1,500（1 筆，勝 0）｜+2,000（1 筆，勝 1）", txt)
+    self.assertNotIn("已滿", txt)
+    self.assertIn("已滿 20 個交易日", "\n".join(legacy_compare_lines(c, live, sh, at(2027, 1, 5, 9, 0))))
+    red = "\n".join(red_light_lines(live, at(2026, 12, 10, 9, 0), legacy=("sigma-vwap",)))
+    self.assertIn("Sigma（10/16 版）：+2,000（紅線 −17,322）🟢", red)
+
+
+class LegacyLiveSimTest(unittest.TestCase):
+
+  def test_sim_matches_live_entry_caps(self):
+    from futures_ai.replay import legacy_live
+    from futures_ai.strategies import legacy_strategy
+    c = cfg()
+    for ai in ("alpha-orb", "sigma-vwap", "nova-nightorb"):
+      c_l, _sa, p = legacy_live(c, ai)
+      self.assertEqual(p.get("max_entries"), getattr(legacy_strategy(ai), "max_entries", None))
+      self.assertFalse(c_l["protected_not_stop"])
+      self.assertEqual(c_l["max_entries_per_session"], c["max_entries_per_session"])  # engine cap kept
+      self.assertEqual(c_l.get("enforce_daily_loss", True), c.get("enforce_daily_loss", True))  # daily limit kept
+    self.assertIsNone(getattr(legacy_strategy("omega-swing"), "max_entries", None))
+
+
+class ObsShadowTest(unittest.TestCase):
+
+  def test_median_night_filter_obs_shadows(self):
+    from futures_ai.regime import blocked
+    from futures_ai.shadows import OBS_NOTE, build_shadows, obs_lines
+    effs = [0.53, 0.73, 0.79, 0.73, 0.23]  # 12/03 example: mean 0.60 (open), median 0.73 (open)
+    self.assertFalse(blocked(effs, (5, 0.40))[0])
+    self.assertTrue(blocked([0.2, 0.3, 0.9, 0.95, 0.25], (5, 0.40), "median")[0])  # two event nights
+    self.assertFalse(blocked([0.2, 0.3, 0.9, 0.95, 0.25], (5, 0.40))[0])  # mean 0.52 would unlock
+    sh = {t.ai: t for t in build_shadows(cfg(), Ledger(":memory:"))}
+    for ai in ("sigma-vwap", "nova-nightorb"):
+      self.assertEqual(sh[f"obs-{ai}"].s.night_mode, "median")
+    self.assertNotIn("obs-alpha-orb", sh)
+    txt = "\n".join(obs_lines(Ledger(":memory:"), Ledger(":memory:"), at(2026, 12, 10, 9, 0)))
+    self.assertIn(OBS_NOTE, txt)
+
+
+class MdrShadowTest(unittest.TestCase):
+
+  def test_plan_and_no_lookahead(self):
+    from futures_ai.strategies import MultiDayReversal
+    from futures_ai.shadows import MDR_ID, MDR_NOTE, build_shadows, mdr_lines
+    s = MultiDayReversal()
+    # 60-min bars: one bar per session is enough for session hi/lo/open/close.
+    h, d0 = [], date(2026, 11, 2)
+    closes = [40000, 40300, 40000, 40300, 40000, 40100]  # choppy days: low multi-day efficiency
+    k = 0
+    day = d0
+    while k < 24:
+      if day.weekday() < 5:
+        c = closes[k % 6]
+        h.append(Bar(datetime.combine(day, datetime.min.time(), TPE) + timedelta(hours=9, minutes=45),
+                     c - 50, c + 200, c - 200, c, 1))                                  # day session (range 400)
+        h.append(Bar(datetime.combine(day, datetime.min.time(), TPE) + timedelta(hours=16),
+                     c, c + 200, c - 200, c + (300 if k == 23 else 10), 1))            # night (last one +300)
+        k += 1
+      day += timedelta(days=1)
+    s.h60 = h
+    nxt = datetime.combine(day, datetime.min.time(), TPE) + timedelta(hours=8, minutes=45)
+    while nxt.weekday() >= 5:
+      nxt += timedelta(days=1)
+    side, dist, why = s.plan(nxt, "day")
+    self.assertEqual((side, dist), ("S", 200))  # fade the +300 night move; 0.5 x avg range 400
+    future = Bar(nxt + timedelta(hours=1), 1, 99999, 0, 50000, 1)  # a bar of the session itself must be ignored
+    s.h60 = h + [future]
+    self.assertEqual(s.plan(nxt, "day")[:2], ("S", 200))
+    e = s.decide([Bar(nxt + timedelta(minutes=5), 1, 1, 1, 1, 1)], 0, None)
+    self.assertEqual((e.side, e.sl_pts, e.tp_pts), ("S", 200, 200))
+    self.assertIsNone(s.decide([Bar(nxt + timedelta(minutes=5), 1, 1, 1, 1, 1)] * 2, 0, None))  # first bar only
+    sh = {t.ai: t for t in build_shadows(cfg(), Ledger(":memory:"))}
+    self.assertIn(MDR_ID, sh)
+    self.assertFalse(sh[MDR_ID].protected_mode)
+    self.assertIn(MDR_NOTE, "\n".join(mdr_lines(Ledger(":memory:"), Ledger(":memory:"), at(2026, 12, 10, 9, 0))))

@@ -75,6 +75,9 @@ OLD_IDS = ("alpha-orb", "sigma-vwap", "nova-nightorb")
 # Red light (weekly report): rolling live loss over the last 20 trading days (new version only) beyond the
 # one-year backtest max drawdown of the new version -> "🔴 建議停用、交給使用者決定".
 RED_DD = {"alpha-orb": 8622, "sigma-vwap": 18036, "nova-nightorb": 12352}
+# 10/16 version (live again since 2026-12-03): one-year backtest max drawdown 12/2025 ~ 10/15, simulated with the
+# live conditions (replay.legacy_live: entry caps and daily loss limit on).
+RED_DD_LEGACY = {"alpha-orb": 8764, "sigma-vwap": 17322, "nova-nightorb": 15054}
 RED_DAYS = 20
 
 
@@ -96,12 +99,14 @@ def old_strategies() -> list:
 def build_old_twins(cfg: dict, ledger: Ledger) -> list[AiTrader]:
   out = []
   for s in old_strategies():
+    if s.id in legacy_ais(cfg):
+      continue  # 2026-12-03: live runs the 10/16 version; the 11/12~11/18 version is no longer compared.
     s.base_id, s.id, s.name = s.id, f"old-{s.id}", f"{s.name}（舊版對照）"
     out.append(AiTrader(cfg, s, LocalPaperBroker(cfg), ledger))
   return out
 
 
-def version_compare_lines(live: Ledger, shadow: Ledger | None = None, now=None) -> list[str]:
+def version_compare_lines(live: Ledger, shadow: Ledger | None = None, now=None, skip=()) -> list[str]:
   """Weekly report: new live version vs the previous version (old- shadows) since SWITCH_TS."""
   from datetime import datetime
   from .calendar import TPE
@@ -109,8 +114,11 @@ def version_compare_lines(live: Ledger, shadow: Ledger | None = None, now=None) 
   if now < datetime.fromisoformat(SWITCH_TS):
     return []
   sh = shadow or shadow_ledger()
+  ids = [ai for ai in OLD_IDS if ai not in skip]
+  if not ids:
+    return []
   out = ["", f"🆚 新版實盤 vs 舊版影子（{SWITCH_TS[5:10].replace('-', '/')} 起，同一段行情）", "AI｜新版（實盤）｜舊版（影子）"]
-  for ai in OLD_IDS:
+  for ai in ids:
     a = live.rows("SELECT pnl_twd FROM trades WHERE ai=? AND entry_ts>=?", (ai, SWITCH_TS))
     b = sh.rows("SELECT pnl_twd FROM trades WHERE ai=? AND entry_ts>=?", (f"old-{ai}", SWITCH_TS))
     out.append(f"{ai.split('-')[0].capitalize()}｜{sum(r['pnl_twd'] for r in a):+,.0f}（{len(a)} 筆）"
@@ -120,7 +128,7 @@ def version_compare_lines(live: Ledger, shadow: Ledger | None = None, now=None) 
   return out
 
 
-def red_light_lines(live: Ledger, now=None, expect_hist: list | None = None) -> list[str]:
+def red_light_lines(live: Ledger, now=None, expect_hist: list | None = None, legacy=()) -> list[str]:
   """Weekly report: agreed stop criteria for the new version: rolling 20 trading days vs backtest max DD, or the
   out-of-sample expectation negative in the last two weekly reports (expect_hist: [{ai: per-20-days}, ...])."""
   from datetime import datetime, timedelta
@@ -134,17 +142,21 @@ def red_light_lines(live: Ledger, now=None, expect_hist: list | None = None) -> 
   since = max(SWITCH_TS, days[-1].isoformat())
   out = ["", f"🚦 停用紅燈（新版實盤近 {RED_DAYS} 個交易日虧損超過一年回測最大回落 → 建議停用、交給你決定）"]
   for ai in OLD_IDS:
-    rs = live.rows("SELECT pnl_twd FROM trades WHERE ai=? AND entry_ts>=?", (ai, since))
+    from .strategies import LEGACY_ON
+    leg = ai in legacy  # 10/16 version live: its own one-year drawdown, counted from the switch.
+    red = RED_DD_LEGACY[ai] if leg else RED_DD[ai]
+    rs = live.rows("SELECT pnl_twd FROM trades WHERE ai=? AND entry_ts>=?", (ai, max(since, LEGACY_ON) if leg else since))
     tot = sum(r["pnl_twd"] for r in rs)
     last2 = [h.get(ai) for h in (expect_hist or [])[-2:]]
-    neg2 = len(last2) == 2 and all(v is not None and v < 0 for v in last2)
+    neg2 = not leg and len(last2) == 2 and all(v is not None and v < 0 for v in last2)
     why = []
-    if tot <= -RED_DD[ai]:
+    if tot <= -red:
       why.append("虧損超過紅線")
     if neg2:
       why.append("連續 2 週樣本外預期為負")
     flag = f"🔴 建議停用，請決定（{'、'.join(why)}）" if why else "🟢"
-    out.append(f"{ai.split('-')[0].capitalize()}：{tot:+,.0f}（紅線 −{RED_DD[ai]:,}）{flag}")
+    note = "；10/16 版沒有連續停損上限和夜盤過濾，洗盤夜風險較高" if leg and ai == "nova-nightorb" else ""
+    out.append(f"{ai.split('-')[0].capitalize()}{'（10/16 版）' if leg else ''}：{tot:+,.0f}（紅線 −{red:,}{note}）{flag}")
   return out
 
 
@@ -228,6 +240,8 @@ def build_omega_cap_shadows(cfg: dict, ledger: Ledger) -> list[AiTrader]:
   for sid, label, over in ((LEGACY_OMEGA_ID, "11/08 前舊規則影子",
                             dict(min_er=None, be_r=None, max_ext_atr=None, max_sl_pts=None)),
                            (NOCAP_OMEGA_ID, "不設停損上限影子", dict(max_sl_pts=None))):
+    if sid == LEGACY_OMEGA_ID and "omega-swing" in legacy_ais(cfg):
+      continue  # Omega itself trades the 10/16 version: this shadow would duplicate it (cur-omega instead).
     s = [x for x in build_strategies() if x.id == "omega-swing"][0]
     s.base_id, s.id, s.name = s.id, sid, f"{s.name}（{label}）"
     for k, v in over.items():
@@ -273,6 +287,157 @@ def omega_cap_lines(live: Ledger, shadow: Ledger | None = None, now=None, max_lo
   else:
     out.append(f"→ 不設上限多賺 {alt - cur:+,.0f}（門檻 {need:,.0f}），最大單筆虧損 {worst:+,.0f} 在你核准範圍內：建議改用，請拍板")
   return out
+
+
+# ---- User 2026-12-03: live AIs back on the 10/16 version; the current version runs as cur- shadows. ----
+# Pre-registered: after LEGACY_REVIEW_DAYS trading days the weekly report compares legacy (live) and current
+# (shadow) on the same quotes; report only, never an automatic switch (the user decides).
+LEGACY_REVIEW_DAYS = 20
+
+
+def legacy_ais(cfg: dict) -> list[str]:
+  return [ai for ai, v in (cfg.get("live_version") or {}).items() if v == "legacy"]
+
+
+def build_current_twins(cfg: dict, ledger: Ledger) -> list[AiTrader]:
+  """cur-<ai>: the current version of every AI that trades the 10/16 version live (keeps weekly learning)."""
+  from .strategies import build_strategies
+  out = []
+  for s in build_strategies():
+    if s.id in legacy_ais(cfg):
+      s.base_id, s.id, s.name = s.id, f"cur-{s.id}", f"{s.name}（現行版影子）"
+      out.append(AiTrader(cfg, s, LocalPaperBroker(cfg), ledger))
+  return out
+
+
+V1016_IDS = ("alpha-orb", "sigma-vwap", "nova-nightorb")  # Omega's 10/16 version is legacy-omega-swing (11/28).
+
+
+def build_v1016_twins(cfg: dict, ledger: Ledger) -> list[AiTrader]:
+  """v1016-<ai>: the 10/16 version of every intraday AI that trades the current version live (user 2026-12-03)."""
+  from .strategies import legacy_strategy
+  out = []
+  for ai in V1016_IDS:
+    if ai not in legacy_ais(cfg):
+      s = legacy_strategy(ai)
+      s.base_id, s.id, s.name = ai, f"v1016-{ai}", f"{s.name}（影子）"
+      out.append(AiTrader(cfg, s, LocalPaperBroker(cfg), ledger))
+  return out
+
+
+def legacy_compare_lines(cfg: dict, live: Ledger, shadow: Ledger | None = None, now=None) -> list[str]:
+  """Weekly report: current version vs 10/16 version on the same quotes (whichever is live, the other is the
+  shadow: v1016-<ai> / legacy-omega-swing, or cur-<ai> if an AI was switched to the 10/16 version)."""
+  from datetime import datetime
+  from .calendar import TPE, is_business_day
+  from .strategies import LEGACY_ON
+  now = now or datetime.now(TPE)
+  if now < datetime.fromisoformat(LEGACY_ON):
+    return []
+  sh = shadow or shadow_ledger()
+  leg = legacy_ais(cfg)
+  d, n_days = datetime.fromisoformat(LEGACY_ON).date(), 0
+  while d <= now.date():
+    n_days += is_business_day(d)
+    d = d.fromordinal(d.toordinal() + 1)
+
+  def row(v):
+    w = sum(1 for x in v if x > 0)
+    return f"{sum(v):+,.0f}（{len(v)} 筆，勝 {w}）"
+  out = ["", f"🔁 現行版 vs 10/16 舊版（同一段行情；{LEGACY_ON[5:10].replace('-', '/')} 起，第 {n_days} 個交易日；"
+             f"滿 {LEGACY_REVIEW_DAYS} 個交易日給你看結果，不會自動切換）", "AI｜現行版｜10/16 版"]
+  q = "SELECT pnl_twd FROM trades WHERE ai=? AND entry_ts>=?"
+  for ai in V1016_IDS + ("omega-swing",):
+    if ai in leg:
+      cur = [r["pnl_twd"] for r in sh.rows(q, (f"cur-{ai}", LEGACY_ON))]
+      old = [r["pnl_twd"] for r in live.rows(q, (ai, LEGACY_ON))]
+      tag = "（10/16 版在實盤）"
+    else:
+      sid = LEGACY_OMEGA_ID if ai == "omega-swing" else f"v1016-{ai}"
+      cur = [r["pnl_twd"] for r in live.rows(q, (ai, LEGACY_ON))]
+      old = [r["pnl_twd"] for r in sh.rows(q, (sid, LEGACY_ON))]
+      tag = ""
+    out.append(f"{ai.split('-')[0].capitalize()}{tag}｜{row(cur)}｜{row(old)}")
+  if n_days >= LEGACY_REVIEW_DAYS:
+    out.append(f"→ 已滿 {LEGACY_REVIEW_DAYS} 個交易日：請看每個 AI 要用現行版還是 10/16 版（config live_version）")
+  return out
+
+
+# ---- Observation-only shadows (user + v2, 2026-12-03) ----
+# Night filter with the median of the previous 5 nights instead of the mean (one event night cannot unlock it).
+# NOT validated: one-year backtest H1 / H2 both worse by about 5-14k for Sigma and Nova; better only since 11/08,
+# the period that suggested the idea. Shown for the user to judge on forward data; it can only be proposed for live
+# after a fresh one-year backtest at that time shows no regression in both halves and bootstrap >= 80%.
+OBS_IDS = ("sigma-vwap", "nova-nightorb")
+OBS_NOTE = ("只供觀察：這組在一年回測沒有通過（前後半年各退步約 5～14k），20 天結果再好也不會直接上實盤；"
+            "要轉正，必須屆時重跑一年回測、前後半年都不退步且 bootstrap ≥ 80%")
+
+
+def build_obs_twins(cfg: dict, ledger: Ledger) -> list[AiTrader]:
+  from .strategies import build_strategies
+  out = []
+  for s in build_strategies():
+    if s.id in OBS_IDS:
+      s.base_id, s.id, s.name = s.id, f"obs-{s.id}", f"{s.name}（夜盤過濾用中位數・只供觀察）"
+      s.night_mode = "median"
+      out.append(AiTrader(cfg, s, LocalPaperBroker(cfg), ledger))
+  return out
+
+
+def obs_lines(live: Ledger, shadow: Ledger | None = None, now=None) -> list[str]:
+  from datetime import datetime
+  from .calendar import TPE
+  from .strategies import LEGACY_ON
+  now = now or datetime.now(TPE)
+  if now < datetime.fromisoformat(LEGACY_ON):
+    return []
+  sh = shadow or shadow_ledger()
+  q = "SELECT pnl_twd FROM trades WHERE ai=? AND entry_ts>=?"
+  out = ["", f"👀 觀察影子：夜盤過濾用中位數（{LEGACY_ON[5:10].replace('-', '/')} 起）", OBS_NOTE, "AI｜實盤｜觀察影子"]
+  for ai in OBS_IDS:
+    a = [r["pnl_twd"] for r in live.rows(q, (ai, LEGACY_ON))]
+    b = [r["pnl_twd"] for r in sh.rows(q, (f"obs-{ai}", LEGACY_ON))]
+    out.append(f"{ai.split('-')[0].capitalize()}｜{sum(a):+,.0f}（{len(a)} 筆）｜{sum(b):+,.0f}（{len(b)} 筆）")
+  return out
+
+
+MDR_ID = "mdr-reversal"
+MDR_NOTE = ("只供觀察：改用實盤進場時間後回測只是勉強通過（前半年 +8.3k、後半年 +30.4k），相鄰參數在前半年失敗，"
+            "11/08 後 0/4；原本的優勢大多來自開盤 5 分鐘的跳空回補，引擎拿不到。開這個影子是為了看它能不能跟現有投組互補"
+            "（一年日損益相關 −0.08）。20 天結果再好也不會直接上實盤；要轉正必須屆時重跑一年回測、相鄰參數也通過、"
+            "bootstrap ≥ 80%")
+
+
+def build_mdr_shadow(cfg: dict, ledger: Ledger) -> list[AiTrader]:
+  from .strategies import MultiDayReversal
+  return [AiTrader(cfg, MultiDayReversal(), LocalPaperBroker(cfg), ledger)]
+
+
+def mdr_lines(live: Ledger, shadow: Ledger | None = None, now=None) -> list[str]:
+  """Weekly: MDR P&L and, on the days the four live AIs lost money, MDR's total (the complement we watch)."""
+  from collections import defaultdict
+  from datetime import datetime
+  from .calendar import TPE
+  from .strategies import LEGACY_ON
+  now = now or datetime.now(TPE)
+  if now < datetime.fromisoformat(LEGACY_ON):
+    return []
+  sh = shadow or shadow_ledger()
+  m = sh.rows("SELECT exit_ts, pnl_twd, entry_reason FROM trades WHERE ai=? AND entry_ts>=?", (MDR_ID, LEGACY_ON))
+  import re
+  stops = [int(x.group(1)) for x in (re.search(r"停損停利 (\d+) 點", r["entry_reason"] or "") for r in m) if x]
+  p = live.rows("SELECT exit_ts, pnl_twd FROM trades WHERE ai IN ('alpha-orb','sigma-vwap','nova-nightorb',"
+                "'omega-swing') AND entry_ts>=?", (LEGACY_ON,))
+  pd, md = defaultdict(float), defaultdict(float)
+  for r in p:
+    pd[r["exit_ts"][:10]] += r["pnl_twd"]
+  for r in m:
+    md[r["exit_ts"][:10]] += r["pnl_twd"]
+  loss = [d for d, v in pd.items() if v < 0]
+  return ["", f"👀 觀察影子：MDR 多日反轉（{LEGACY_ON[5:10].replace('-', '/')} 起）", MDR_NOTE,
+          f"MDR：{sum(r['pnl_twd'] for r in m):+,.0f}（{len(m)} 筆" +
+          (f"，平均每筆停損 {sum(stops) / len(stops):.0f} 點，約 {sum(stops) / len(stops) * 10:,.0f} 元" if stops else "") +
+          f"）｜四個 AI 虧錢的 {len(loss)} 天裡，MDR 合計 {sum(md.get(d, 0.0) for d in loss):+,.0f}"]
 
 
 PROT_IDS = ("alpha-orb", "sigma-vwap", "nova-nightorb")
@@ -340,5 +505,6 @@ def build_shadows(cfg: dict, ledger: Ledger | None = None) -> list[AiTrader]:
   cfg["mode"] = "local_paper"
   # prot-* twins ended 2026-11-28: protected_not_stop is live (the old- twins follow the config, so the new vs
   # old comparison stays like for like).
-  return (build_allday_twins(cfg, ledger) + build_nova_us_shadow(cfg, ledger)
+  return (build_allday_twins(cfg, ledger) + build_nova_us_shadow(cfg, ledger) + build_current_twins(cfg, ledger)
+          + build_v1016_twins(cfg, ledger) + build_obs_twins(cfg, ledger) + build_mdr_shadow(cfg, ledger)
           + build_old_twins(cfg, ledger) + build_be05_omega(cfg, ledger) + build_omega_cap_shadows(cfg, ledger))

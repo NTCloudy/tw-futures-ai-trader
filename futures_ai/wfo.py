@@ -387,7 +387,7 @@ def simulate(cfg: dict, ai: str, p: dict, sessions: list[Session], record: bool 
     s_start = b[0].end - timedelta(minutes=1) if b else None
     # Plan A: no entries tonight when the previous night sessions were choppy (same rule as live, regime.py).
     night_off = bool(p.get("night_eff") and s.name == "night" and
-                     regime_blocked(s.prior_night_effs, p["night_eff"])[0])
+                     regime_blocked(s.prior_night_effs, p["night_eff"], p.get("night_mode"))[0])
     for i in range(len(b)):
       x = b[i]
       mtc = (s.close - x.end).total_seconds() / 60

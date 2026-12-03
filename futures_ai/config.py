@@ -48,6 +48,11 @@ DEFAULTS: dict = {
     # can only be proposed if its worst trade over the same period is no worse than live Omega's (1,200-pt cap)
     # worst x 1.1 (at least 12,000 x 1.1). A fixed NT$ amount can be set later for real money.
     "omega_max_loss_twd": "same_as_live",
+    # Which version each AI trades: "current" or "legacy" (the 10/16 version, strategies.legacy_strategy); the
+    # other version runs as a shadow. User 2026-12-03 (clarified): keep live on the current version and only run
+    # the 10/16 version as shadows to see whether it does better. Switch an AI only when it is flat.
+    "live_version": {"alpha-orb": "current", "sigma-vwap": "current", "nova-nightorb": "current",
+                     "omega-swing": "current"},
     "roll_days_before": 1,
     "trade_night_session": True,
     "no_entry_minutes_before_close": 20,
