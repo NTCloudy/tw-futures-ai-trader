@@ -172,8 +172,26 @@ def line_brief(now: datetime, live_lines: list[str], lesson_lines: list[str], cm
   fails = sum(1 for ln in (all_lines or []) if "失敗" in ln)
   if fails:
     out.append(f"⚠️ 本週有 {fails} 項計算失敗，細節在完整週報")
+  out += review_block(now)
   out.append("（完整週報已存檔，要看細節可以問我）")
   return "\n".join(out)
+
+
+REVIEW_FILE = ROOT / "data" / "weekly_review.txt"  # Written by v1 on Saturday after the v1 / v2 discussion.
+
+
+def review_block(now: datetime, path=None) -> list[str]:
+  """User 2026-12-04: v2 reviews every session; on Saturday v1 and v2 agree on ways to raise the win rate and the
+  result goes into this LINE report. The block is used only if its first line is today's date (YYYY-MM-DD), so an
+  old review is never re-sent. At most 8 lines."""
+  f = path or REVIEW_FILE
+  try:
+    lines = [ln.rstrip() for ln in f.read_text(encoding="utf-8").splitlines() if ln.strip()]
+  except OSError:
+    return []
+  if not lines or lines[0].strip() != now.strftime("%Y-%m-%d"):
+    return []
+  return ["🧑‍🔬 本週復盤（v1＋v2 共識）"] + lines[1:9]
 
 
 def live_summary(ledger: Ledger, now: datetime | None = None, days: int = 7) -> list[str]:

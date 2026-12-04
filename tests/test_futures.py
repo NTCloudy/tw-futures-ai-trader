@@ -2196,3 +2196,18 @@ class MdrShadowTest(unittest.TestCase):
     self.assertIn(MDR_ID, sh)
     self.assertFalse(sh[MDR_ID].protected_mode)
     self.assertIn(MDR_NOTE, "\n".join(mdr_lines(Ledger(":memory:"), Ledger(":memory:"), at(2026, 12, 10, 9, 0))))
+
+
+class WeeklyReviewBlockTest(unittest.TestCase):
+
+  def test_only_todays_review_is_sent(self):
+    import tempfile
+    from futures_ai.weekly import review_block
+    with tempfile.TemporaryDirectory() as d:
+      f = Path(d) / "r.txt"
+      self.assertEqual(review_block(at(2026, 12, 5, 10, 0), f), [])  # no file
+      f.write_text("2026-12-05\n賺：Nova 空單順勢\n賠：Sigma 停損差 1 點\n" + "x\n" * 10, encoding="utf-8")
+      out = review_block(at(2026, 12, 5, 10, 0), f)
+      self.assertEqual(out[0], "🧑‍🔬 本週復盤（v1＋v2 共識）")
+      self.assertEqual(len(out), 9)  # header + at most 8 lines
+      self.assertEqual(review_block(at(2026, 12, 12, 10, 0), f), [])  # last week's file is not re-sent
