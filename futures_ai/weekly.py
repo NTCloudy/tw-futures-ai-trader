@@ -169,7 +169,8 @@ def line_brief(now: datetime, live_lines: list[str], lesson_lines: list[str], cm
   ask = [ln.lstrip("→ ").strip() for ln in trial_lines if ln.startswith("→")]
   if reds or ask:
     out.append("👉 需要你決定：" + "；".join(ask + (["紅燈 AI 要不要停用"] if reds else [])))
-  fails = sum(1 for ln in (all_lines or []) if "失敗" in ln)
+  # Error lines are written as "...失敗：<exc>" or "...失敗（<exc>）"; prose that merely contains the word does not count.
+  fails = sum(1 for ln in (all_lines or []) if "失敗：" in ln or "失敗（" in ln)
   if fails:
     out.append(f"⚠️ 本週有 {fails} 項計算失敗，細節在完整週報")
   out += review_block(now)
@@ -380,8 +381,12 @@ def run_weekly(cfg: dict, train_days: int = 40, test_days: int = 20, restart: bo
         version_compare_lines
     leg = legacy_ais(cfg)
     from .shadows import mdr_lines, obs_lines
-    cmp_lines = (legacy_compare_lines(cfg, ledger) + obs_lines(ledger) + mdr_lines(ledger)
-                 + version_compare_lines(ledger, skip=leg))
+    # Only the old- version comparison feeds the LINE "新版 vs 舊版" line; the other comparisons are report-only
+    # (2026-12-05: obs rows were parsed into that line by mistake).
+    side_by_side = legacy_compare_lines(cfg, ledger) + obs_lines(ledger) + mdr_lines(ledger)
+    lines += side_by_side
+    trial_lines += [ln for ln in side_by_side if ln.startswith("→")]
+    cmp_lines = version_compare_lines(ledger, skip=leg)
     be = be05_lines(ledger) + omega_cap_lines(ledger, max_loss=cfg.get("omega_max_loss_twd"))
     red_lines = red_light_lines(ledger, expect_hist=ledger.get_state("expect_hist", []), legacy=leg)
     trial_lines += be

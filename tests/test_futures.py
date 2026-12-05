@@ -2211,3 +2211,14 @@ class WeeklyReviewBlockTest(unittest.TestCase):
       self.assertEqual(out[0], "🧑‍🔬 本週復盤（v1＋v2 共識）")
       self.assertEqual(len(out), 9)  # header + at most 8 lines
       self.assertEqual(review_block(at(2026, 12, 12, 10, 0), f), [])  # last week's file is not re-sent
+
+
+class WeeklyFailCountTest(unittest.TestCase):
+
+  def test_prose_with_fail_word_is_not_an_error(self):
+    from futures_ai.weekly import line_brief
+    from futures_ai.shadows import MDR_NOTE
+    b = line_brief(at(2026, 12, 5, 10, 0), [], [], [], [], [], {}, all_lines=[MDR_NOTE, "相鄰參數失敗的說明"])
+    self.assertNotIn("計算失敗", b)
+    b = line_brief(at(2026, 12, 5, 10, 0), [], [], [], [], [], {}, all_lines=["🩺 策略健康度計算失敗：boom"])
+    self.assertIn("本週有 1 項計算失敗", b)
