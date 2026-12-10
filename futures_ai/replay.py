@@ -84,7 +84,7 @@ def sim_specs(legacy: bool = False, with_lessons: bool = True) -> dict:
 # Omega simulator settings. OMEGA_LEGACY = live rules before the 11/08 upgrade (no ER / breakeven / extension /
 # stop cap). The pre-11/07 live "news tightening" of the trailing stop was removed on 11/07 and is not modelled.
 OMEGA_NOW = dict(lookback=10, atr_k=4.0, direction="both", entry="limit", limit_atr=0.3, tp_atr=10.0,
-                 fill_through=1, min_er=0.20, be_r=0.7, max_ext_atr=3.5, max_sl_pts=1200)
+                 fill_through=1, min_er=0.20, be_r=0.7, max_ext_atr=3.5, max_sl_pts=None)  # cap removed 12/10
 OMEGA_LEGACY = dict(OMEGA_NOW, min_er=None, be_r=None, max_ext_atr=None, max_sl_pts=None)
 
 # Rule versions that were actually live, by engine restart time (Taipei). Each entry overrides the current
@@ -105,6 +105,9 @@ _NOVA_V3 = dict(limit_atr=0.0, max_vwap_pts=None, max_sl=None)
 _PRE_ALPHA = dict(sl_cap=120, range_bars=3, sl_frac=0.75, tp_mult=3.0)
 _PRE_SIGMA = dict(night_eff=None, pull_atr=0.5, sl_atr=2.0, tp_mult=4.0, trail_atr=None)
 _PRE_NOVA = dict(night_eff=None, range_min=30, window=600, sl_frac=1.0, tp_mult=3.0)
+# Omega's 1,200-pt cap was live 11/11 13:46 ~ OMEGA_NOCAP_ON (user removed it 2026-12-10; OMEGA_NOW has no cap).
+_OMEGA_CAP = {"max_sl_pts": 1200}
+OMEGA_NOCAP_ON = "2026-12-10T14:44:42+08:00"  # Engine restart that removed the cap (updated to the actual time).
 # protected_not_stop went live (engine restart; updated to the actual time). It is also a RULE_VERSIONS cut, so the
 # periods starting at/after it replay with protected exits and earlier ones without (no back-fill).
 from .strategies import LEGACY_ON  # noqa: E402
@@ -133,11 +136,13 @@ RULE_VERSIONS = [
       "omega-swing": dict(max_ext_atr=None, max_sl_pts=None)}),
     ("2026-11-11T13:46:42+08:00", "Sigma 方案3＋Omega 乖離/停損上限 95a2d13",
      {"alpha-orb": _PRE_ALPHA, "sigma-vwap": _PRE_SIGMA, "nova-nightorb": dict(_NOVA_V3, **_PRE_NOVA),
-      "nova-us": dict(_NOVA_V3, **_PRE_NOVA)}),
+      "nova-us": dict(_NOVA_V3, **_PRE_NOVA), "omega-swing": _OMEGA_CAP}),
     ("2026-11-12T13:47:05+08:00", "Nova B+C 485129c",
-     {"alpha-orb": _PRE_ALPHA, "sigma-vwap": _PRE_SIGMA, "nova-nightorb": _PRE_NOVA, "nova-us": _PRE_NOVA}),
-    ("2026-11-18T13:46:55+08:00", "A2/A+B/A 夜盤盤勢過濾＋Alpha 停損上限 160", {}),
-    (PROTECTED_ON, "受保護出場不算停損上線", {}),
+     {"alpha-orb": _PRE_ALPHA, "sigma-vwap": _PRE_SIGMA, "nova-nightorb": _PRE_NOVA, "nova-us": _PRE_NOVA,
+      "omega-swing": _OMEGA_CAP}),
+    ("2026-11-18T13:46:55+08:00", "A2/A+B/A 夜盤盤勢過濾＋Alpha 停損上限 160", {"omega-swing": _OMEGA_CAP}),
+    (PROTECTED_ON, "受保護出場不算停損上線", {"omega-swing": _OMEGA_CAP}),
+    (OMEGA_NOCAP_ON, "使用者 12/10：Omega 拿掉 1,200 點停損上限", {}),
     # If an AI is ever switched to the 10/16 version live, add (LEGACY_ON, label, {ai: "legacy"}) here: replay then
     # simulates it with legacy_live() and keeps weekly parameters out of it (nova-us stays current).
 ]

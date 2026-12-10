@@ -59,8 +59,8 @@ CANDIDATES = {
                  "*": [{"be_r": 1.5}, {"be_r": 1.75}, {"be_r": 2.0}]},
     "weak_trend": {"omega-swing": [{"min_er": 0.25}, {"min_er": 0.30}],
                    "*": [{"min_er": 0.15}, {"min_er": 0.20}, {"min_er": 0.25}]},
-    "overextended": {"omega-swing": [{"max_ext_atr": 3.5}, {"max_sl_pts": 1200},
-                                     {"max_ext_atr": 3.5, "max_sl_pts": 1200}],
+    # Omega stop cap: the user removed it on 2026-12-10, so it is not an automatic candidate any more.
+    "overextended": {"omega-swing": [{"max_ext_atr": 3.5}],
                      "*": [{"max_vwap_pts": 200}, {"max_vwap_atr": 2.5}]},
     "night_chop": {"omega-swing": [], "*": [{"night_eff": [5, 0.40]}, {"night_eff": [3, 0.35]}]},
     "noise_stop": {"omega-swing": [], "alpha-orb": [{"sl_cap": 200}, {"sl_cap": 240}],

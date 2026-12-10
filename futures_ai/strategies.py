@@ -432,13 +432,15 @@ class SwingTrend:
 
   def __init__(self, lookback: int = 10, atr_k: float = 4.0, direction: str = "both", limit_atr: float = 0.3,
                tp_atr: float = 10.0, min_er: float | None = 0.20, be_r: float | None = 0.7,
-               max_ext_atr: float | None = 3.5, max_sl_pts: float | None = 1200):
+               max_ext_atr: float | None = 3.5, max_sl_pts: float | None = None):
+    # max_sl_pts: trailing-stop cap. 1,200 from 11/10 (never validated) until the user removed it on 2026-12-10
+    # (pure 4 x ATR trail again, as validated on one year); the capped version runs as the cap1200- shadow.
     self.lookback, self.atr_k, self.direction, self.limit_atr_60 = lookback, atr_k, direction, limit_atr
     self.tp_atr, self.min_er, self.be_r = tp_atr, min_er, be_r
     self.max_ext_atr, self.max_sl_pts = max_ext_atr, max_sl_pts
     self.max_entries = None
     self.style = (f"60 分K 波段：突破前 {lookback} 根高點且 EMA20>EMA60、ER10≥0.20、乖離≤{max_ext_atr or 3.5:g}×ATR 做多（{'多空都做' if direction == 'both' else '只做多'}），"
-                  f"可留倉過夜，浮盈 0.7 倍停損移至保本+6、{atr_k:g} 倍 ATR 移動停損（上限 {max_sl_pts or 1200:.0f} 點）、{tp_atr:g} 倍 ATR 停利，限價進場")
+                  f"可留倉過夜，浮盈 0.7 倍停損移至保本+6、{atr_k:g} 倍 ATR 移動停損{f'（上限 {max_sl_pts:.0f} 點）' if max_sl_pts else '（不設上限）'}、{tp_atr:g} 倍 ATR 停利，限價進場")
     self.h60: list[Bar] = []  # completed 60-minute bars across sessions (set by the engine)
     self._last_decided = None
     self.reentry_side: str | None = None

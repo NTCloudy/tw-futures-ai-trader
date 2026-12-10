@@ -44,10 +44,10 @@ DEFAULTS: dict = {
     # comparison was identical (4 protected exits), and on today's rules the one-year backtest does not regress
     # (Sigma +8.7k in both halves, Nova +2.2k, Alpha 0; drawdown unchanged). Switches live, simulator and weekly review.
     "protected_not_stop": True,
-    # Omega largest acceptable single-trade loss (user 2026-11-28: 「維持現在」). "same_as_live" = the no-cap shadow
-    # can only be proposed if its worst trade over the same period is no worse than live Omega's (1,200-pt cap)
-    # worst x 1.1 (at least 12,000 x 1.1). A fixed NT$ amount can be set later for real money.
-    "omega_max_loss_twd": "same_as_live",
+    # Omega largest acceptable single-trade loss. User 2026-12-10 removed the 1,200-pt cap and accepts larger single
+    # losses on paper (one-year backtest worst -15,282; in theory ~ -26,000 plus gaps). Set a NT$ amount before real
+    # money (live checklist item 14); None = no limit check in the weekly report.
+    "omega_max_loss_twd": None,
     # Which version each AI trades: "current" or "legacy" (the 10/16 version, strategies.legacy_strategy); the
     # other version runs as a shadow. User 2026-12-03 (clarified): keep live on the current version and only run
     # the 10/16 version as shadows to see whether it does better. Switch an AI only when it is flat.

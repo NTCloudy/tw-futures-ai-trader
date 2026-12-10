@@ -803,7 +803,7 @@ class ReplayMatchTest(unittest.TestCase):
     from futures_ai.replay import PROTECTED_ON
     on = datetime.fromisoformat(PROTECTED_ON)
     self.assertIn(on, [a for a, _b, _l, _o in ps])  # protected_not_stop switch is a period start
-    self.assertEqual([a >= on for a, _b, _l, _o in ps[-2:]], [False, True])
+    self.assertEqual([a >= on for a, _b, _l, _o in ps[-3:]], [False, True, True])
     late = rule_periods(at(2026, 11, 11, 15, 0), path=none)  # Starting inside a version keeps its rules.
     self.assertEqual(late[0][2], RULE_VERSIONS[2][1])
     # Current rules after the switch, with the parameters that were live at the switch (no back-fill).
@@ -825,13 +825,14 @@ class ReplayMatchTest(unittest.TestCase):
     self.assertIsNone(al["rev_cool"])
     self.assertNotIn("rev_cool", RULE_VERSIONS[2][2]["alpha-orb"])  # From 11/11 13:46 the lesson rules apply.
     # Before the 11/18 switch every version replays the old stop cap / no night filter / old Sigma stop.
-    for _ts, _lab, ov in RULE_VERSIONS[:-2]:  # last two: 11/18 switch and protected_not_stop (no overrides)
+    for _ts, _lab, ov in RULE_VERSIONS[:-3]:  # last three: 11/18 switch, protected_not_stop, Omega cap removed
       self.assertEqual(ov["alpha-orb"]["sl_cap"], 120)
       self.assertIsNone(ov["sigma-vwap"]["night_eff"])
       self.assertEqual(ov["sigma-vwap"]["sl_atr"], 2.0)
       self.assertIsNone(ov["nova-nightorb"]["night_eff"])
-    self.assertEqual(RULE_VERSIONS[-1][2], {})  # 12/03: live stays current (10/16 version only as shadows)
-    self.assertEqual(RULE_VERSIONS[-2][2], {})
+    self.assertEqual(RULE_VERSIONS[-1][2], {})  # 12/10: Omega cap removed (OMEGA_NOW has no cap)
+    self.assertEqual(RULE_VERSIONS[-2][2], {"omega-swing": {"max_sl_pts": 1200}})  # cap live 11/11 ~ 12/10
+    self.assertEqual(RULE_VERSIONS[-3][2], {"omega-swing": {"max_sl_pts": 1200}})
     now = sim_specs()
     self.assertEqual(now["alpha-orb"][1]["sl_cap"], 160)
     self.assertEqual(now["sigma-vwap"][1]["night_eff"], (5, 0.40))
@@ -1898,53 +1899,53 @@ class Be05ShadowTest(unittest.TestCase):
 
 
 class OmegaCapShadowTest(unittest.TestCase):
+  """User 2026-12-10: Omega's 1,200-pt cap removed from live; the capped version runs as a shadow."""
 
-  def test_shadows_built(self):
-    from futures_ai.shadows import LEGACY_OMEGA_ID, NOCAP_OMEGA_ID, build_shadows
+  def test_live_without_cap_and_cap_shadow(self):
+    from futures_ai.shadows import CAP_OMEGA_ID, LEGACY_OMEGA_ID, build_shadows
     from futures_ai.strategies import build_strategies
-    c = cfg()
-    sh = {t.ai: t for t in build_shadows(c, Ledger(":memory:"))}
-    self.assertIsNone(sh[NOCAP_OMEGA_ID].s.max_sl_pts)
-    self.assertEqual(sh[NOCAP_OMEGA_ID].s.min_er, 0.20)
+    from futures_ai.replay import OMEGA_NOW
+    from futures_ai import slowtrain
+    live = [s for s in build_strategies() if s.id == "omega-swing"][0]
+    self.assertIsNone(live.max_sl_pts)
+    self.assertIsNone(OMEGA_NOW["max_sl_pts"])
+    self.assertIsNone(slowtrain.OMEGA_BASE["max_sl_pts"])
+    sh = {t.ai: t for t in build_shadows(cfg(), Ledger(":memory:"))}
+    self.assertEqual(sh[CAP_OMEGA_ID].s.max_sl_pts, 1200)
+    self.assertEqual(sh[CAP_OMEGA_ID].s.min_er, 0.20)
     lg = sh[LEGACY_OMEGA_ID].s
     self.assertEqual((lg.min_er, lg.be_r, lg.max_ext_atr, lg.max_sl_pts), (None, None, None, None))
-    self.assertEqual(sh[LEGACY_OMEGA_ID].broker.name, "local_paper")
-    live = [s for s in build_strategies() if s.id == "omega-swing"][0]
-    self.assertEqual(live.max_sl_pts, 1200)  # Live Omega untouched.
+    self.assertNotIn("nocap-omega-swing", sh)
+    self.assertIsNone(DEFAULTS["omega_max_loss_twd"])
+    from futures_ai import lessons
+    self.assertNotIn({"max_sl_pts": 1200}, lessons.CANDIDATES["overextended"]["omega-swing"])  # never re-proposed
 
-  def _ledgers(self, live_pnls, nocap_pnls):
-    from futures_ai.shadows import NOCAP_OMEGA_ID
+  def _ledgers(self, live_pnls, cap_pnls):
+    from futures_ai.shadows import CAP_OMEGA_ID
     live, sh = Ledger(":memory:"), Ledger(":memory:")
-    for led, ai, pnls in ((live, "omega-swing", live_pnls), (sh, NOCAP_OMEGA_ID, nocap_pnls)):
+    for led, ai, pnls in ((live, "omega-swing", live_pnls), (sh, CAP_OMEGA_ID, cap_pnls)):
       for i, pnl in enumerate(pnls):
         led.conn.execute("INSERT INTO trades (ai, trading_day, contract, side, qty, entry_ts, entry_price, exit_ts, "
-                         "exit_price, points, gross_twd, cost_twd, pnl_twd, exit_kind) VALUES (?, '2026-12-01', 'TMF', "
+                         "exit_price, points, gross_twd, cost_twd, pnl_twd, exit_kind) VALUES (?, '2026-12-11', 'TMF', "
                          "'S', 1, ?, 1, ?, 1, 0, 0, 0, ?, 'SL')",
-                         (ai, f"2026-12-{i + 1:02d}T10:00:00+08:00", f"2026-12-{i + 1:02d}T12:00:00+08:00", pnl))
+                         (ai, f"2026-12-{i + 11:02d}T10:00:00+08:00", f"2026-12-{i + 11:02d}T12:00:00+08:00", pnl))
     return live, sh
-
-  def test_user_max_loss_default(self):
-    from futures_ai.shadows import omega_cap_lines
-    self.assertEqual(DEFAULTS["omega_max_loss_twd"], "same_as_live")  # user 2026-11-28: 「維持現在」
-    live, sh = self._ledgers([-1000] * 9 + [-12380], [3000] * 9 + [-13500])  # within 12,380 x 1.1 = 13,618
-    self.assertIn("建議改用", "\n".join(omega_cap_lines(live, sh, at(2026, 12, 20, 9, 0), max_loss="same_as_live")))
-    live, sh = self._ledgers([-1000] * 9 + [-12380], [3000] * 9 + [-15282])
-    self.assertIn("超過你核准的 -13,618", "\n".join(omega_cap_lines(live, sh, at(2026, 12, 20, 9, 0),
-                                                                   max_loss="same_as_live")))
 
   def test_decision_rule(self):
     from futures_ai.shadows import omega_cap_lines
-    live, sh = self._ledgers([-1000] * 10, [500] * 9 + [-14000])
-    txt = "\n".join(omega_cap_lines(live, sh, at(2026, 12, 20, 9, 0)))
-    self.assertIn("不設上限影子：-9,500（10 筆，最大單筆虧損 -14,000）", txt)
-    self.assertIn("沒有多賺", txt)  # -9,500 vs -10,000: +500 < 2,000
-    live, sh = self._ledgers([-1000] * 10, [3000] * 9 + [-14000])
-    self.assertIn("請先決定你能接受的 Omega 單筆最大虧損", "\n".join(omega_cap_lines(live, sh, at(2026, 12, 20, 9, 0))))
-    self.assertIn("超過你核准的 -12,000", "\n".join(omega_cap_lines(live, sh, at(2026, 12, 20, 9, 0), max_loss=12000)))
-    self.assertIn("建議改用", "\n".join(omega_cap_lines(live, sh, at(2026, 12, 20, 9, 0), max_loss=15000)))
+    t = at(2027, 1, 10, 9, 0)
+    live, sh = self._ledgers([-1000] * 10, [-500] * 10)
+    txt = "\n".join(omega_cap_lines(live, sh, t))
+    self.assertIn("實盤（不設上限）：-10,000（10 筆，最大單筆虧損 -1,000）", txt)
+    live, sh = self._ledgers([-1000] * 10, [-900] * 10)
+    self.assertIn("維持不設上限", "\n".join(omega_cap_lines(live, sh, t)))  # cap only +1,000 better
+    live, sh = self._ledgers([-1000] * 10, [-500] * 10)
+    self.assertIn("建議改回上限", "\n".join(omega_cap_lines(live, sh, t)))  # cap +5,000 better
+    live, sh = self._ledgers([3000] * 9 + [-20000], [1000] * 10)
+    self.assertIn("超過你核准的 -15,000", "\n".join(omega_cap_lines(live, sh, t, max_loss=15000)))
     live, sh = self._ledgers([-1000] * 3, [3000] * 3)
-    self.assertNotIn("→", "\n".join(omega_cap_lines(live, sh, at(2026, 12, 20, 9, 0))))  # too few, before 12/31
-    self.assertIn("→", "\n".join(omega_cap_lines(live, sh, at(2026, 12, 31, 9, 0))))  # end date reached
+    self.assertNotIn("→", "\n".join(omega_cap_lines(live, sh, at(2026, 12, 20, 9, 0))))  # too few, before end
+    self.assertIn("→", "\n".join(omega_cap_lines(live, sh, at(2027, 1, 29, 9, 0))))  # end date reached
 
 
 class WeeklyBriefTest(unittest.TestCase):

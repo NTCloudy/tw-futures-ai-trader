@@ -217,20 +217,20 @@ def be05_lines(live: Ledger, shadow: Ledger | None = None, now=None) -> list[str
   return out
 
 
-# ---- Omega stop-cap shadows (v2 + user review 2026-11-28) ----
-# The 1,200-pt trailing-stop cap went live on 11/10 without passing the adoption bar (the lessons test compared
-# cap vs cap). The one-year result flips with one more week of data (bootstrap 61-63%, below 80%), and since 11/11
-# the whole difference comes from one trade (11/19 short). So it is not changed now; two forward shadows run instead:
-#   legacy-omega-swing : rules before the 11/08 upgrade (replay.OMEGA_LEGACY: no ER / breakeven / extension / cap)
-#   nocap-omega-swing  : live Omega without the 1,200-pt cap (pure 4 x ATR trail)
-# Decision rule, written down before any data: once both live Omega and nocap have >= OMEGA_CAP_MIN_N trades since
-# OMEGA_CAP_START, or on OMEGA_CAP_END (first one wins), switch only if nocap beats live by >= max(10% x |live|,
-# 2,000) over the same period AND nocap's worst single trade is within the user-approved limit
-# (config omega_max_loss_twd; until the user sets it, the report asks for it).
+# ---- Omega stop cap (user 2026-12-10: removed) ----
+# The 1,200-pt trailing-stop cap went live on 11/10 without passing the adoption bar. A forward no-cap shadow ran
+# from 11/28; on 2026-12-10 the user chose to remove the cap from live Omega (back to the validated pure 4 x ATR
+# trail). The capped version now runs as the cap1200- shadow so the choice stays measurable.
+#   legacy-omega-swing  : rules before the 11/08 upgrade (replay.OMEGA_LEGACY: no ER / breakeven / extension / cap)
+#   cap1200-omega-swing : live Omega with the old 1,200-pt cap
+# Pre-registered (report only, the user decides): once live Omega and the cap shadow each have >= OMEGA_CAP_MIN_N
+# trades since OMEGA_NOCAP_ON, or on OMEGA_CAP_END (first one wins), suggest going back to the cap only if it beat
+# live by >= max(10% x |live|, 2,000) over the same period, or if live's worst single trade is beyond the user's
+# limit (config omega_max_loss_twd, None = no limit check).
 LEGACY_OMEGA_ID = "legacy-omega-swing"
-NOCAP_OMEGA_ID = "nocap-omega-swing"
-OMEGA_CAP_START = "2026-11-28T10:31:10+08:00"  # Engine restart that added the shadows (updated to the actual time).
-OMEGA_CAP_END = "2026-12-31"
+CAP_OMEGA_ID = "cap1200-omega-swing"
+OMEGA_CAP_START = "2026-11-28T10:31:10+08:00"  # Start of the legacy-omega shadow.
+OMEGA_CAP_END = "2027-01-29"
 OMEGA_CAP_MIN_N = 10
 
 
@@ -239,53 +239,51 @@ def build_omega_cap_shadows(cfg: dict, ledger: Ledger) -> list[AiTrader]:
   out = []
   for sid, label, over in ((LEGACY_OMEGA_ID, "11/08 前舊規則影子",
                             dict(min_er=None, be_r=None, max_ext_atr=None, max_sl_pts=None)),
-                           (NOCAP_OMEGA_ID, "不設停損上限影子", dict(max_sl_pts=None))):
+                           (CAP_OMEGA_ID, "停損上限 1,200 影子", dict(max_sl_pts=1200))):
     if sid == LEGACY_OMEGA_ID and "omega-swing" in legacy_ais(cfg):
       continue  # Omega itself trades the 10/16 version: this shadow would duplicate it (cur-omega instead).
     s = [x for x in build_strategies() if x.id == "omega-swing"][0]
     s.base_id, s.id, s.name = s.id, sid, f"{s.name}（{label}）"
     for k, v in over.items():
       setattr(s, k, v)
+    if s.max_sl_pts:
+      s.style = s.style.replace("（不設上限）", f"（上限 {s.max_sl_pts:.0f} 點）")
     out.append(AiTrader(cfg, s, LocalPaperBroker(cfg), ledger))
   return out
 
 
 def omega_cap_lines(live: Ledger, shadow: Ledger | None = None, now=None, max_loss: float | None = None) -> list[str]:
-  """Weekly report: live Omega (cap 1,200) vs nocap and legacy shadows since OMEGA_CAP_START, with the decision."""
+  """Weekly report: live Omega (no cap since 12/10) vs the cap1200 shadow, with the pre-registered rule."""
   from datetime import date, datetime
   from .calendar import TPE
+  from .replay import OMEGA_NOCAP_ON
   now = now or datetime.now(TPE)
-  if now < datetime.fromisoformat(OMEGA_CAP_START):
+  if now < datetime.fromisoformat(OMEGA_NOCAP_ON):
     return []
   sh = shadow or shadow_ledger()
   q = "SELECT pnl_twd FROM trades WHERE ai=? AND entry_ts>=?"
-  rows = {"live": [r["pnl_twd"] for r in live.rows(q, ("omega-swing", OMEGA_CAP_START))],
-          "nocap": [r["pnl_twd"] for r in sh.rows(q, (NOCAP_OMEGA_ID, OMEGA_CAP_START))],
-          "legacy": [r["pnl_twd"] for r in sh.rows(q, (LEGACY_OMEGA_ID, OMEGA_CAP_START))]}
+  rows = {"live": [r["pnl_twd"] for r in live.rows(q, ("omega-swing", OMEGA_NOCAP_ON))],
+          "cap": [r["pnl_twd"] for r in sh.rows(q, (CAP_OMEGA_ID, OMEGA_NOCAP_ON))],
+          "legacy": [r["pnl_twd"] for r in sh.rows(q, (LEGACY_OMEGA_ID, OMEGA_NOCAP_ON))]}
 
   def row(v):
     return f"{sum(v):+,.0f}（{len(v)} 筆，最大單筆虧損 {min(v + [0]):+,.0f}）"
-  out = ["", f"🧪 Omega 停損上限影子（{OMEGA_CAP_START[5:10].replace('-', '/')} 起；"
-             f"兩邊各滿 {OMEGA_CAP_MIN_N} 筆或到 {OMEGA_CAP_END[5:].replace('-', '/')} 決定）",
-         f"實盤（上限 1,200）：{row(rows['live'])}", f"不設上限影子：{row(rows['nocap'])}",
+  out = ["", f"🧪 Omega 停損上限（{OMEGA_NOCAP_ON[5:10].replace('-', '/')} 起實盤拿掉上限；"
+             f"兩邊各滿 {OMEGA_CAP_MIN_N} 筆或到 {OMEGA_CAP_END[5:].replace('-', '/')} 給你看結果）",
+         f"實盤（不設上限）：{row(rows['live'])}", f"上限 1,200 影子：{row(rows['cap'])}",
          f"11/08 前舊規則影子：{row(rows['legacy'])}"]
-  done = min(len(rows["live"]), len(rows["nocap"])) >= OMEGA_CAP_MIN_N or now.date() >= date.fromisoformat(OMEGA_CAP_END)
+  done = min(len(rows["live"]), len(rows["cap"])) >= OMEGA_CAP_MIN_N or now.date() >= date.fromisoformat(OMEGA_CAP_END)
   if not done:
     return out
-  cur, alt = sum(rows["live"]), sum(rows["nocap"])
+  cur, alt = sum(rows["live"]), sum(rows["cap"])
   need = max(0.10 * abs(cur), 2000)
-  worst = min(rows["nocap"] + [0])
-  if max_loss == "same_as_live":  # User 2026-11-28 「維持現在」: no worse than live's own worst trade (+10%).
-    max_loss = round(max(abs(min(rows["live"] + [0])), 12000) * 1.1)
-  if alt - cur < need:
-    out.append(f"→ 不設上限沒有多賺 {need:,.0f} 以上（差 {alt - cur:+,.0f}），維持 1,200")
-  elif max_loss is None:
-    out.append(f"→ 不設上限多賺 {alt - cur:+,.0f}（門檻 {need:,.0f}）；最大單筆虧損 {worst:+,.0f}，"
-               "請先決定你能接受的 Omega 單筆最大虧損，才能改")
-  elif worst < -abs(max_loss):
-    out.append(f"→ 不設上限多賺 {alt - cur:+,.0f}，但最大單筆虧損 {worst:+,.0f} 超過你核准的 {-abs(max_loss):,.0f}，維持 1,200")
+  worst = min(rows["live"] + [0])
+  if max_loss is not None and worst < -abs(max_loss):
+    out.append(f"→ 不設上限的最大單筆虧損 {worst:+,.0f} 超過你核准的 {-abs(max_loss):,.0f}：建議改回上限 1,200，請拍板")
+  elif alt - cur >= need:
+    out.append(f"→ 上限 1,200 影子多賺 {alt - cur:+,.0f}（門檻 {need:,.0f}）：建議改回上限，請拍板")
   else:
-    out.append(f"→ 不設上限多賺 {alt - cur:+,.0f}（門檻 {need:,.0f}），最大單筆虧損 {worst:+,.0f} 在你核准範圍內：建議改用，請拍板")
+    out.append(f"→ 上限 1,200 沒有多賺 {need:,.0f} 以上（差 {alt - cur:+,.0f}），維持不設上限")
   return out
 
 
