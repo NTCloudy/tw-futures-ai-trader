@@ -114,8 +114,11 @@ def main(argv=None) -> int:
   pr = sub.add_parser("propose", help="手動改規則的關卡：回測＋近期實盤檢查，通過後登記 10 個交易日實戰驗證（不直接上線）")
   pr.add_argument("ai", choices=["alpha-orb", "sigma-vwap", "nova-nightorb"])
   pr.add_argument("rule", help='JSON，例如 \'{"max_vwap_pts": 200}\'')
-  ex = sub.add_parser("export-history", help="（Mac 上執行）唯讀下載永豐微台指 1 分K 歷史資料，上傳到私人資料庫")
+  ex = sub.add_parser("export-history", help="（Mac 上執行）唯讀下載永豐期貨（TMF/TXF）1 分K 歷史資料，上傳到私人資料庫")
+  ex.add_argument("--symbol", choices=["TMF", "TXF"], default="TMF", help="合約代號：TMF（微台）或 TXF（大台，可抓 2020 起）")
   ex.add_argument("--days", type=int, default=365)
+  ex.add_argument("--start", default=None, help="起始日 YYYY-MM-DD（有指定時取代 --days）")
+  ex.add_argument("--end", default=None, help="結束日 YYYY-MM-DD（預設今天）")
   ex.add_argument("--production", action="store_true", help="改用正式環境行情（API Key 需勾選正式環境＋行情/資料）")
   ex.add_argument("--no-push", action="store_true", help="只存本機，不上傳")
   sub.add_parser("line-setup", help="設定 LINE 通知（Channel access token + 你的 User ID）")
@@ -132,7 +135,8 @@ def main(argv=None) -> int:
     return 0
   if args.cmd == "export-history":  # Data-only: never creates traders, brokers or orders.
     from .export_history import export_history
-    export_history(args.days, args.production, not args.no_push)
+    export_history(args.days, args.production, not args.no_push,
+                   symbol=args.symbol, start_date=args.start, end_date=args.end)
     return 0
   if args.cmd == "restore":
     return restore(cfg, args.force)

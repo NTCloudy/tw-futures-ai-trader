@@ -67,16 +67,23 @@ def _login(sj, simulation: bool, key: str, sec: str, attempts: list | None = Non
   return api
 
 
-def _tmf_contract(api):
-  group = api.Contracts.Futures.TMF  # Futures only — stocks are never touched.
-  for attr in ("TMFR1",):
-    c = getattr(group, attr, None)
-    if c is not None:
-      return c
+def _futures_contract(api, symbol: str = "TMF"):
+  sym = symbol.upper()
+  if sym not in ("TMF", "TXF"):
+    raise ValueError(f"只支援期貨合約 TMF / TXF，收到：{symbol}")
+  group = getattr(api.Contracts.Futures, sym)  # Futures only — stocks are never touched.
+  r1 = f"{sym}R1"
+  c = getattr(group, r1, None)
+  if c is not None:
+    return c
   for c in group:  # Fallback: continuous near-month code.
     if getattr(c, "code", "").endswith("R1"):
       return c
-  raise RuntimeError("找不到微台指連續近月合約（TMFR1）")
+  raise RuntimeError(f"找不到期貨連續近月合約（{r1}）")
+
+
+def _tmf_contract(api):
+  return _futures_contract(api, "TMF")
 
 
 def fetch_kbars(api, contract, start: date, end: date, log=print) -> list[tuple]:
@@ -120,22 +127,24 @@ def push_to_private_repo(csv_path: Path, log=print) -> None:
   target = repo_dir / csv_path.name
   target.write_bytes(csv_path.read_bytes())
   subprocess.run(["git", "-C", str(repo_dir), "add", csv_path.name], check=True)
-  subprocess.run(["git", "-C", str(repo_dir), "commit", "-q", "-m", f"TMF 1-min kbars {datetime.now():%Y-%m-%d}"], check=False)
+  subprocess.run(["git", "-C", str(repo_dir), "commit", "-q", "-m", f"{csv_path.stem} {datetime.now():%Y-%m-%d}"], check=False)
   subprocess.run(["git", "-C", str(repo_dir), "push", "-q"], check=True)
   log(f"已上傳到私人資料庫 github.com/{DATA_REPO}")
 
 
-def export_history(days: int = 365, production: bool = False, push: bool = True, log=print) -> Path:
+def export_history(days: int = 365, production: bool = False, push: bool = True, log=print,
+                   symbol: str = "TMF", start_date: str | None = None, end_date: str | None = None) -> Path:
   import shioaji as sj
 
+  sym = symbol.upper()
   key, sec = _creds()
-  end = now_tpe().date()
-  start = end - timedelta(days=days)
+  end = date.fromisoformat(end_date) if end_date else now_tpe().date()
+  start = date.fromisoformat(start_date) if start_date else (end - timedelta(days=days))
   log(f"登入永豐（{'正式' if production else '模擬'}環境，只使用行情資料 API，不會下單）…")
   api = _login(sj, simulation=not production, key=key, sec=sec)
   try:
-    contract = _tmf_contract(api)
-    log(f"下載 {getattr(contract, 'code', 'TMFR1')} {start} ～ {end} 的 1 分K：")
+    contract = _futures_contract(api, sym)
+    log(f"下載 {getattr(contract, 'code', f'{sym}R1')} {start} ～ {end} 的 1 分K：")
     rows = fetch_kbars(api, contract, start, end, log)
   finally:
     try:
@@ -145,7 +154,7 @@ def export_history(days: int = 365, production: bool = False, push: bool = True,
   if not rows:
     raise SystemExit("沒有取得任何 K 棒。模擬環境可能不提供歷史資料，請改用：python3 -m futures_ai export-history --production"
                      "（API Key 需勾選「正式環境」與「行情/資料」，不需勾選交易）")
-  out = OUT_DIR / "TMF_1min.csv"
+  out = OUT_DIR / f"{sym}_1min.csv"
   write_csv(rows, out)
   log(f"完成：{len(rows):,} 根 1 分K（{rows[0][0]:%Y-%m-%d} ～ {rows[-1][0]:%Y-%m-%d}）→ {out}")
   if push:

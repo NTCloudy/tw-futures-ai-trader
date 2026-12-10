@@ -497,6 +497,72 @@ def build_nova_us_shadow(cfg: dict, ledger: Ledger) -> list[AiTrader]:
   return [AiTrader(cfg, s, LocalPaperBroker(cfg), ledger)]
 
 
+NODAY_SIGMA_ID = "noday-sigma-vwap"
+# Updated to the actual engine restart timestamp when deployed (see DECISIONS.md 1.2).
+NODAY_SIGMA_ON = "2026-12-11T08:45:00+08:00"
+
+
+def build_noday_sigma_shadow(cfg: dict, ledger: Ledger) -> list[AiTrader]:
+  """C2 observation shadow: live Sigma rules/params without day_open / day sessions."""
+  from datetime import datetime
+  from .calendar import TPE
+  from .strategies import build_strategies
+  if not ledger.get_state("noday_sigma_since"):
+    ledger.set_state("noday_sigma_since", datetime.now(TPE).isoformat(timespec="seconds"))
+  out = []
+  for s in build_strategies():
+    if s.id != "sigma-vwap":
+      continue
+    s.base_id, s.id, s.name = s.id, NODAY_SIGMA_ID, f"{s.name}（無日盤觀察）"
+    s.hours = ("night_open", "night_pre_us", "us_open")
+    s.bonus_hours = ("night_pre_us",)
+    s.day_min_atr = None
+    out.append(AiTrader(cfg, s, LocalPaperBroker(cfg), ledger))
+  return out
+
+
+def _trade_stats(rows) -> tuple[float, int, int, float, float]:
+  """Returns (total_pnl, n, wins, max_dd, worst_trade)."""
+  eq = peak = dd = worst = 0.0
+  wins = 0
+  for r in rows:
+    v = float(r["pnl_twd"])
+    eq += v
+    if v > 0:
+      wins += 1
+    if v < worst:
+      worst = v
+    if eq > peak:
+      peak = eq
+    if peak - eq > dd:
+      dd = peak - eq
+  return eq, len(rows), wins, dd, worst
+
+
+def noday_sigma_lines(live: Ledger, shadow: Ledger | None = None, now=None) -> list[str]:
+  """Weekly report: observation-only comparison of live Sigma vs noday-sigma-vwap (C2)."""
+  from datetime import datetime
+  from .calendar import TPE
+  now = now or datetime.now(TPE)
+  sh = shadow or shadow_ledger()
+  since = sh.get_state("noday_sigma_since") or NODAY_SIGMA_ON
+  if now < datetime.fromisoformat(since):
+    return []
+  a = live.rows("SELECT pnl_twd FROM trades WHERE ai='sigma-vwap' AND entry_ts>=? ORDER BY id", (since,))
+  b = sh.rows("SELECT pnl_twd FROM trades WHERE ai=? AND entry_ts>=? ORDER BY id", (NODAY_SIGMA_ID, since))
+  pa, na, wa, dda, wsa = _trade_stats(a)
+  pb, nb, wb, ddb, wsb = _trade_stats(b)
+  out = [
+      "",
+      f"👀 觀察影子：Sigma 移除日盤（{since[5:10].replace('-', '/')} 起，只供觀察）",
+      f"實盤（含日盤）：{pa:+,.0f}（{na} 筆 {wa} 勝，DD {dda:,.0f}，最大單筆虧 {wsa:,.0f}）",
+      f"無日盤影子：{pb:+,.0f}（{nb} 筆 {wb} 勝，DD {ddb:,.0f}，最大單筆虧 {wsb:,.0f}）",
+  ]
+  if now.date().isoformat() >= "2026-12-31":
+    out.append("→ 已達 12/31 判定日：請依 DECISIONS.md 標準（多賺 max(10%,2k)、DD 不變差、TXF 多年日盤正年份<1/2）決定")
+  return out
+
+
 def build_shadows(cfg: dict, ledger: Ledger | None = None) -> list[AiTrader]:
   ledger = ledger or shadow_ledger()
   cfg = copy.deepcopy(cfg)
@@ -505,4 +571,5 @@ def build_shadows(cfg: dict, ledger: Ledger | None = None) -> list[AiTrader]:
   # old comparison stays like for like).
   return (build_allday_twins(cfg, ledger) + build_nova_us_shadow(cfg, ledger) + build_current_twins(cfg, ledger)
           + build_v1016_twins(cfg, ledger) + build_obs_twins(cfg, ledger) + build_mdr_shadow(cfg, ledger)
-          + build_old_twins(cfg, ledger) + build_be05_omega(cfg, ledger) + build_omega_cap_shadows(cfg, ledger))
+          + build_noday_sigma_shadow(cfg, ledger) + build_old_twins(cfg, ledger)
+          + build_be05_omega(cfg, ledger) + build_omega_cap_shadows(cfg, ledger))

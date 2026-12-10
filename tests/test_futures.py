@@ -2223,3 +2223,32 @@ class WeeklyFailCountTest(unittest.TestCase):
     self.assertNotIn("計算失敗", b)
     b = line_brief(at(2026, 12, 5, 10, 0), [], [], [], [], [], {}, all_lines=["🩺 策略健康度計算失敗：boom"])
     self.assertIn("本週有 1 項計算失敗", b)
+
+  def test_noday_sigma_shadow_and_lines(self):
+    from futures_ai.shadows import NODAY_SIGMA_ID, build_shadows, noday_sigma_lines
+    sh = {t.ai: t for t in build_shadows(cfg(), Ledger(":memory:"))}
+    self.assertIn(NODAY_SIGMA_ID, sh)
+    s = sh[NODAY_SIGMA_ID].s
+    self.assertEqual(s.hours, ("night_open", "night_pre_us", "us_open"))
+    self.assertEqual(s.bonus_hours, ("night_pre_us",))
+    self.assertIsNone(s.day_min_atr)
+    live, s_led = Ledger(":memory:"), Ledger(":memory:")
+    self.assertEqual(noday_sigma_lines(live, s_led, now=at(2026, 12, 10, 15, 0)), [])
+    lines = noday_sigma_lines(live, s_led, now=at(2026, 12, 31, 10, 0))
+    txt = "\n".join(lines)
+    self.assertIn("Sigma 移除日盤", txt)
+    self.assertIn("DD ", txt)
+    self.assertIn("最大單筆虧", txt)
+    self.assertIn("12/31 判定日", txt)
+
+  def test_export_history_txf_contract(self):
+    from types import SimpleNamespace
+    from futures_ai.export_history import _futures_contract
+    txf = SimpleNamespace(code="TXFR1")
+    tmf = SimpleNamespace(code="TMFR1")
+    api = SimpleNamespace(Contracts=SimpleNamespace(Futures=SimpleNamespace(
+        TXF=SimpleNamespace(TXFR1=txf), TMF=SimpleNamespace(TMFR1=tmf))))
+    self.assertIs(_futures_contract(api, "TXF"), txf)
+    self.assertIs(_futures_contract(api, "tmf"), tmf)
+    with self.assertRaises(ValueError):
+      _futures_contract(api, "2330")

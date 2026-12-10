@@ -380,10 +380,10 @@ def run_weekly(cfg: dict, train_days: int = 40, test_days: int = 20, restart: bo
     from .shadows import be05_lines, legacy_ais, legacy_compare_lines, omega_cap_lines, red_light_lines, \
         version_compare_lines
     leg = legacy_ais(cfg)
-    from .shadows import mdr_lines, obs_lines
+    from .shadows import mdr_lines, noday_sigma_lines, obs_lines
     # Only the old- version comparison feeds the LINE "新版 vs 舊版" line; the other comparisons are report-only
     # (2026-12-05: obs rows were parsed into that line by mistake).
-    side_by_side = legacy_compare_lines(cfg, ledger) + obs_lines(ledger) + mdr_lines(ledger)
+    side_by_side = legacy_compare_lines(cfg, ledger) + obs_lines(ledger) + mdr_lines(ledger) + noday_sigma_lines(ledger)
     lines += side_by_side
     trial_lines += [ln for ln in side_by_side if ln.startswith("→")]
     cmp_lines = version_compare_lines(ledger, skip=leg)
